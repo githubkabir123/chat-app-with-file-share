@@ -1,0 +1,186 @@
+import React,{ useState,useEffect,useRef }  from 'react'
+import { useAuth } from "../contexts/AuthContext";
+import axios from "axios";
+import {io} from "socket.io-client"
+
+const profileImageStyle = {
+  backgroundColor: "pink",
+  with:"5vw",
+  height:"5vw",
+  borderRadius: "50%",
+  marginLeft: "2.5vw",
+  marginRight: "2.5vw",
+}
+const chatBox = {
+  backgroundColor: "pink",
+  with:"100%",
+  height:"100%"
+}
+const chatList = {
+  backgroundColor: "pink",
+  with:"100%",
+  maxHeight: "500px",
+  overflow: "scroll"
+}
+const friendChat = {
+     backgroundColor: "#1076E8",
+      with:"50%",
+}
+const myChat = {
+  backgroundColor: "skyblue",
+   with:"50%",
+  textAlign:"right"
+}
+const inBoxDiv = {
+    display:"flex",
+    width:"100%",
+    // justifyContent: "space-between",
+    // alignItems:"space-between"
+}
+const attachmentBox = {
+    backgroundColor: "#dddddd",
+     width:"20%"
+}
+const filesInput = {
+    
+}
+const massageBox = {
+    backgroundColor: "#d3d3d3",
+     width:"80%",
+     display:"flex",
+    flexDirection:"row",
+    justifyContent: "space-between",
+    alignItems:"center"
+}
+const textInput = {
+   width:"100%",
+   padding:"10px",
+}
+function Inbox(props) {
+  const [token, setToken] = useState(localStorage.getItem("token"));
+  const { user } = useAuth();
+  const [receiverId,setReceiverId] = useState(props.receiverId);
+  const [receiver, setReceiver] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [text, setText] = useState("");
+  const [massageList,setMassageList] = useState([])
+  const socketRef = useRef(props.socket);
+  const messagesEndRef = useRef(null);
+
+  const loadReceiver = async () => {
+        if (!token) {
+          setLoading(false);
+          return;
+        }
+        try {
+          const res = await axios.get(
+            `${import.meta.env.VITE_BACKEND_URL}/api/auth/receiver`,
+            { headers: { Authorization: `Bearer ${token}` },
+            params: {receiverId:props.receiverId} }
+          );
+          setReceiver(res.data);
+        } catch (err) {
+          console.error("Auth check failed:", err);
+        //  setToken(null);
+         // localStorage.removeItem("token");
+        }
+        setLoading(false);
+      };
+
+  const sendMassageToServer =()=>{
+    console.log(text.trim())
+    console.log(socketRef.current)
+  if (!text.trim() || !socketRef.current) return;
+  socketRef.current.emit("private_message", { senderId: user._id, receiverId, text });
+  setMassageList(prev => [...prev, { sender: user._id, text }]);
+  setText("");
+  scrollToBottom();
+
+  //  socketRef.current.emit("private_message",{senderId:user._id, receiverId, text })
+  //  fetchMessages(receiverId);
+  }
+   const scrollToBottom = () => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }); // Scroll to the ref's element
+  };
+  const fetchMessages = async (otherUserId) => {
+  try {
+    const token = localStorage.getItem("token");
+
+    const res = await axios.get(
+      `${import.meta.env.VITE_BACKEND_URL}/api/messages/${otherUserId}`, // adjust path
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    );
+
+    //console.log("Messages:", res.data);
+    setMassageList(res.data);
+    //return res.data;
+  } catch (err) {
+    console.error("Failed to fetch messages:", err.response?.data || err.message);
+    //return [];
+    setMassageList([])
+  }
+};
+useEffect(() => {
+    scrollToBottom(); // Call scrollToBottom whenever messages change
+}, [massageList]);
+// useEffect(() => {
+//   if (props.socket) {
+//     socketRef.current = props.socket;
+//   }
+// }, [props.socket]);
+useEffect(()=>{
+  if (!socketRef.current) return;
+  const socket = io.connect(`${import.meta.env.VITE_BACKEND_URL}`,{
+    auth: { token: localStorage.getItem("token") },
+  })
+  socketRef.current = socket;
+  socketRef.current.emit("register_user",{userId:user._id})
+  socketRef.current.on("new_private_message",(data)=>{
+    console.log(data.text)
+    // fetchMessages();
+    if (data.senderId === receiverId || data.receiverId === receiverId) {
+    fetchMessages(receiverId);
+  }
+  })
+  return () => {
+    socketRef.current.off("new_private_message");
+  };
+
+},[receiverId])
+useEffect(()=>{
+ fetchMessages(receiverId);
+  loadReceiver();
+},[])
+  return (
+    <>
+    <h4> <img style={profileImageStyle}
+  src={`${import.meta.env.VITE_BACKEND_URL}${receiver != null ? receiver.profileImage : "/uploads/download.png"}`}
+  alt=""
+/>
+chat With {receiver && receiver.firstName || "Loading"}
+</h4>
+    <div style={chatBox}>
+        <div style={chatList}>
+            <div style={friendChat}>hello guys</div>
+            <div style={myChat}>I am Aldehan</div>
+            {
+               Array.isArray(massageList) && massageList.map((data)=>{
+                return (<div style={data.sender == user._id ? myChat : friendChat} key={data._id} >{data.text}</div>)
+              })
+            }
+            <div ref={messagesEndRef} />
+        </div>
+        <div style={inBoxDiv}>
+            <div style={attachmentBox}><input style={filesInput} type="file" /></div>
+            <div style={massageBox}><input style={textInput} value={text} onChange={(e)=>{setText(e.target.value)}} type="text" /> <button onClick={()=>{sendMassageToServer()}}>Send</button></div>
+        </div>
+    </div>
+    </>
+  )
+}
+
+export default Inbox

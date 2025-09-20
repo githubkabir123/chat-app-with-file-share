@@ -1,0 +1,219 @@
+io.on("connection", (socket) => {
+  console.log("🔌 User connected:", socket.id);
+
+  // Register user to map
+  socket.on("register_user", (userId) => {
+    onlineUsers.set(userId.userId, socket.id);
+    console.log("onlineUsers :", onlineUsers)
+  });
+  // Track online status
+  socket.on("user_online", (userId) => {
+    onlineUsers.set(userId, socket.id);
+    io.emit("user_status", { userId, online: true });
+  });
+
+  // PRIVATE MESSAGE event
+  socket.on(
+    "private_message",
+    async ({ senderId, receiverId, text, attachments = [] }) => {
+       if(!senderId || !receiverId || !text) {
+         return socket.emit("missing_data", {
+            msg: "You are restricted from messaging",
+          });
+       }
+      console.log("mising :  receiverId ", receiverId)
+      console.log("mising :  senderId ", senderId)
+      try {
+         
+        // 1. Check if sender is restricted
+        const senderUser = await User.findById(senderId);
+        
+        if (senderUser?.isRestricted) {
+          console.log("blocked_error");
+          return socket.emit("blocked_error", {
+            msg: "You are restricted from messaging",
+          });
+        }
+        
+        // 2. Check if sender is blocked by receiver
+        const isBlocked = await BlockedUser.findOne({
+          blocker: receiverId,
+          blocked: senderId,
+        });
+
+        if (isBlocked) {
+          console.log("blocked_error");
+          return socket.emit("blocked_error", {
+            msg: "You are blocked by this user",
+          });
+        }
+
+        // 3. Create new message with optional attachments
+        
+          const msg = new Message({
+          sender: senderId,
+          receiver: receiverId,
+          text: text || "",
+          attachments,
+          delivered: false,
+          seen: false,
+        });
+      
+        // console.log("mising :  msg ", msg)
+
+        // 4. Deliver message if receiver is online
+        const receiverSocket = onlineUsers.get(receiverId);
+        console.log("receiverSocket :", receiverSocket)
+        if (receiverSocket) {
+          msg.delivered = true;
+          io.to(receiverSocket).emit("new_private_message", {
+            ...msg.toObject(),
+          });
+        }
+
+        // 5. Save message
+        await msg.save();
+      } catch (err) {
+       // console.error("❌ Error in private_message:", err);
+      }
+    }
+  );
+
+  // SEEN MESSAGE event
+  socket.on("seen_message", async ({ messageId }) => {
+    const msg = await Message.findById(messageId);
+    if (msg && !msg.seen) {
+      msg.seen = true;
+      await msg.save();
+
+      const senderSocket = onlineUsers.get(msg.sender.toString());
+      if (senderSocket) {
+        io.to(senderSocket).emit("message_seen", {
+          messageId: msg._id,
+        });
+      }
+    }
+  });
+
+  // EDIT MESSAGE event
+  socket.on("edit_message", async ({ messageId, newText }) => {
+    const msg = await Message.findById(messageId);
+    if (!msg) return;
+
+    msg.text = newText;
+    msg.edited = true;
+    await msg.save();
+
+    [msg.sender.toString(), msg.receiver.toString()].forEach((userId) => {
+      const sockId = onlineUsers.get(userId);
+      if (sockId) {
+        io.to(sockId).emit("message_edited", {
+          messageId: msg._id,
+          newText,
+          edited: true,
+        });
+      }
+    });
+  });
+
+  // DELETE MESSAGE event
+  socket.on("delete_message", async ({ messageId }) => {
+    const msg = await Message.findById(messageId);
+    if (!msg) return;
+
+    msg.deleted = true;
+    await msg.save();
+
+    [msg.sender.toString(), msg.receiver.toString()].forEach((userId) => {
+      const sockId = onlineUsers.get(userId);
+      if (sockId) {
+        io.to(sockId).emit("message_deleted", {
+          messageId: msg._id,
+        });
+      }
+    });
+  });
+
+  // TYPING INDICATORS - PRIVATE CHAT
+  socket.on("typing", ({ from, to }) => {
+    const toSocket = onlineUsers.get(to);
+    if (toSocket) {
+      io.to(toSocket).emit("typing", { from });
+    }
+  });
+
+  socket.on("stop_typing", ({ from, to }) => {
+    const toSocket = onlineUsers.get(to);
+    if (toSocket) {
+      io.to(toSocket).emit("stop_typing", { from });
+    }
+  });
+
+  // TYPING INDICATORS - GROUP CHAT
+  socket.on("group_typing", ({ groupId, from }) => {
+    socket.to(`group-${groupId}`).emit("group_typing", { from, groupId });
+  });
+
+  socket.on("group_stop_typing", ({ groupId, from }) => {
+    socket.to(`group-${groupId}`).emit("group_stop_typing", { from, groupId });
+  });
+
+  // JOIN MULTIPLE GROUPS
+  socket.on("join_groups", (groupIds) => {
+    groupIds.forEach((id) => socket.join(`group-${id}`));
+  });
+
+  // JOIN SINGLE GROUP ROOM
+  socket.on("join_group_room", (groupId) => {
+    socket.join(`group-${groupId}`);
+    console.log(`🟢 Joined group room: ${groupId}`);
+  });
+
+  // LEAVE SINGLE GROUP ROOM
+  socket.on("leave_group_room", (groupId) => {
+    socket.leave(`group-${groupId}`);
+    console.log(`❌ Left group room: ${groupId}`);
+  });
+
+  // GROUP MESSAGE event
+  socket.on(
+    "group_message",
+    async ({ groupId, senderId, text, files = [] }) => {
+      const group = await Group.findById(groupId);
+      if (!group || !group.members.includes(senderId)) return;
+
+      const senderUser = await User.findById(senderId);
+      if (senderUser?.isRestricted) return;
+
+      const newMessage = new GroupMessage({
+        sender: senderId,
+        group: groupId,
+        text,
+        files,
+      });
+      await newMessage.save();
+
+      // Emit to all members in the group room
+      io.to(`group-${groupId}`).emit("newGroupMessage", {
+        _id: newMessage._id,
+        sender: senderId,
+        group: groupId,
+        text,
+        files,
+        createdAt: newMessage.createdAt,
+      });
+    }
+  );
+
+  // DISCONNECT event
+  socket.on("disconnect", () => {
+    for (let [userId, sockId] of onlineUsers.entries()) {
+      if (sockId === socket.id) {
+        onlineUsers.delete(userId);
+        io.emit("user_status", { userId, online: false });
+        break;
+      }
+    }
+    console.log("❌ User disconnected:", socket.id);
+  });
+});
